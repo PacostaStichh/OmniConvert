@@ -1,6 +1,19 @@
 # OmniConvert
 
-Convertitore desktop universale per Windows 11 con interfaccia grafica moderna in tema scuro (`CustomTkinter`), supporto Drag & Drop nativo e conversione batch multithread. Permette di convertire video, audio, immagini, documenti, fogli di calcolo e archivi in locale, compilabile in un singolo eseguibile `.exe` autonomo.
+Convertitore desktop universale per Windows 11 con interfaccia grafica moderna in tema scuro (`CustomTkinter`), supporto Drag & Drop nativo e conversione batch multithread. Permette di convertire video, audio, immagini, documenti, fogli di calcolo e archivi in locale.
+
+> **Novità — Release Standalone Disponibile!**  
+> È ora disponibile un eseguibile `.exe` autonomo pronto all'uso nella sezione [Releases](https://github.com/PacostaStich/OmniConvert/releases), senza necessità di installare Python o configurare FFmpeg manualmente.
+
+---
+
+## Download Rapido (Consigliato)
+
+Non vuoi configurare l'ambiente di sviluppo? Scarica direttamente la versione compilata:
+
+1. Vai alla pagina delle **[Releases di GitHub](https://github.com/PacostaStich/OmniConvert/releases)**.
+2. Scarica l'ultimo file **`OmniConvert.exe`** dagli *Assets* della release più recente.
+3. Avvia il file con un doppio clic (nessuna installazione richiesta; `FFmpeg` e tutte le dipendenze sono già inclusi).
 
 ---
 
@@ -10,7 +23,7 @@ Convertitore desktop universale per Windows 11 con interfaccia grafica moderna i
 - **Conversione Batch & Multithreading:** elaborazione simultanea di più file tramite `ThreadPoolExecutor` senza bloccare l'interfaccia grafica.
 - **Drag & Drop nativo:** trascinamento diretto di file e intere cartelle nella finestra dell'applicazione (`tkinterdnd2`).
 - **Esecuzione silente (Headless):** invocazione di `ffmpeg` su Windows senza apertura di finestre console (`CREATE_NO_WINDOW`).
-- **Standalone `.exe`:** pacchettizzabile in un singolo file eseguibile con `FFmpeg` e risorse grafiche integrate tramite `PyInstaller`.
+- **Standalone `.exe`:** pacchettizzato in un singolo file eseguibile con `FFmpeg` e risorse grafiche integrate tramite `PyInstaller`.
 
 ---
 
@@ -26,7 +39,7 @@ Convertitore desktop universale per Windows 11 con interfaccia grafica moderna i
 
 ---
 
-## Requisiti
+## Requisiti (Solo per Esecuzione da Sorgente)
 
 - **Sistema Operativo:** Windows 11 / Windows 10 (64-bit)
 - **Python:** 3.11 o superiore
