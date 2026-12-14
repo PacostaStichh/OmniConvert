@@ -3,7 +3,7 @@
 Convertitore desktop universale per Windows 11 con interfaccia grafica moderna in tema scuro (`CustomTkinter`), supporto Drag & Drop nativo e conversione batch multithread. Permette di convertire video, audio, immagini, documenti, fogli di calcolo e archivi in locale.
 
 > **Novità — Release Standalone Disponibile!**  
-> È ora disponibile un eseguibile `.exe` autonomo pronto all'uso nella sezione [Releases](https://github.com/PacostaStich/OmniConvert/releases), senza necessità di installare Python o configurare FFmpeg manualmente.
+> È ora disponibile un eseguibile `.exe` autonomo pronto all'uso nella sezione [Releases](https://github.com/PacostaStichh/OmniConvert/releases/tag/v1.0.0), senza necessità di installare Python o configurare FFmpeg manualmente.
 
 ---
 
@@ -11,7 +11,7 @@ Convertitore desktop universale per Windows 11 con interfaccia grafica moderna i
 
 Non vuoi configurare l'ambiente di sviluppo? Scarica direttamente la versione compilata:
 
-1. Vai alla pagina delle **[Releases di GitHub](https://github.com/PacostaStich/OmniConvert/releases)**.
+1. Vai alla pagina delle **[Releases di GitHub](https://github.com/PacostaStichh/OmniConvert/releases/tag/v1.0.0)**.
 2. Scarica l'ultimo file **`OmniConvert.exe`** dagli *Assets* della release più recente.
 3. Avvia il file con un doppio clic (nessuna installazione richiesta; `FFmpeg` e tutte le dipendenze sono già inclusi).
 
