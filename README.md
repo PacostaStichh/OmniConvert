@@ -1,1 +1,42 @@
 # OmniConvert
+
+Convertitore desktop universale per Windows 11 con interfaccia grafica moderna in tema scuro (`CustomTkinter`), supporto Drag & Drop nativo e conversione batch multithread. Permette di convertire video, audio, immagini, documenti, fogli di calcolo e archivi in locale, compilabile in un singolo eseguibile `.exe` autonomo.
+
+---
+
+## Funzionalità Principali
+
+- **Rilevamento dinamico dei formati:** identifica automaticamente la categoria dei file caricati (Video, Audio, Immagine, Documento, Archivio) e popola i formati di destinazione compatibili.
+- **Conversione Batch & Multithreading:** elaborazione simultanea di più file tramite `ThreadPoolExecutor` senza bloccare l'interfaccia grafica.
+- **Drag & Drop nativo:** trascinamento diretto di file e intere cartelle nella finestra dell'applicazione (`tkinterdnd2`).
+- **Esecuzione silente (Headless):** invocazione di `ffmpeg` su Windows senza apertura di finestre console (`CREATE_NO_WINDOW`).
+- **Standalone `.exe`:** pacchettizzabile in un singolo file eseguibile con `FFmpeg` e risorse grafiche integrate tramite `PyInstaller`.
+
+---
+
+## Formati Supportati
+
+| Categoria | Input Supportati | Output Disponibili | Motore |
+| :--- | :--- | :--- | :--- |
+| **Video** | `.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`, `.flv`, `.wmv`, `.m4v`, `.mpeg`, `.mpg`, `.ts` | `MP4`, `MKV`, `WEBM`, `MOV`, `AVI`, `GIF`, `MP3` (estrazione), `WAV` (estrazione) | `FFmpeg` |
+| **Audio** | `.mp3`, `.wav`, `.flac`, `.aac`, `.ogg`, `.m4a`, `.wma`, `.opus`, `.aiff` | `MP3`, `WAV`, `FLAC`, `AAC`, `OGG`, `M4A`, `OPUS` | `FFmpeg` |
+| **Immagini** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.ico`, `.bmp`, `.tiff`, `.tif`, `.gif` | `PNG`, `JPG`, `WEBP`, `ICO` (multi-risoluzione), `BMP`, `TIFF`, `GIF`, `PDF` | `Pillow` |
+| **Documenti** | `.pdf`, `.docx`, `.txt`, `.md`, `.html`, `.htm`, `.csv`, `.xlsx` | `PDF`, `DOCX`, `TXT`, `MD`, `HTML`, `CSV`, `XLSX` | `PyMuPDF`, `python-docx`, `openpyxl`, `markdown` |
+| **Archivi** | `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.gz`, `.7z` | `ZIP`, `TAR.GZ`, `TAR`, `7Z` | `zipfile`, `tarfile`, `py7zr` |
+
+---
+
+## Requisiti
+
+- **Sistema Operativo:** Windows 11 / Windows 10 (64-bit)
+- **Python:** 3.11 o superiore
+- **FFmpeg:** binario statico `ffmpeg.exe` per Windows (scaricabile da [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) o [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases))
+
+---
+
+## Installazione ed Esecuzione da Sorgente
+
+1. **Clona il repository:**
+   ```powershell
+   git clone [https://github.com/PacostaStich/OmniConvert.git](https://github.com/PacostaStich/OmniConvert.git)
+   cd OmniConvert
