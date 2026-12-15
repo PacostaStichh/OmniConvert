@@ -1,28 +1,13 @@
-import ctypes
-import sys
+from pathlib import Path
+import flet as ft
 
-import customtkinter as ctk
-
-from app import ConverterApp
+from app import OmniConvertApp
 
 
-def enable_windows_dpi_awareness() -> None:
-    if sys.platform == "win32":
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("pacostastich.omniconvert.1.0")
-        except Exception:
-            pass
-
-
-def main() -> None:
-    enable_windows_dpi_awareness()
-    ctk.set_appearance_mode("Dark")
-    ctk.set_default_color_theme("blue")
-
-    app = ConverterApp()
-    app.mainloop()
+def main(page: ft.Page) -> None:
+    assets_path = str(Path(__file__).resolve().parent / "assets")
+    OmniConvertApp(page=page, assets_dir=assets_path)
 
 
 if __name__ == "__main__":
-    main()
+    ft.app(target=main, assets_dir="assets")
