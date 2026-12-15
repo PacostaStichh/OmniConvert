@@ -1,6 +1,6 @@
 # OmniConvert
 
-Convertitore desktop universale per Windows 11 con interfaccia grafica moderna in tema scuro (`CustomTkinter`), supporto Drag & Drop nativo e conversione batch multithread. Permette di convertire video, audio, immagini, documenti, fogli di calcolo e archivi in locale.
+Convertitore universale cross-platform per Windows 11 e Android. Permette di convertire localmente video, audio, immagini, documenti e archivi tramite interfaccia grafica moderna (CustomTkinter / Flet) e FFmpeg integrato, senza necessità di connessione o dipendenze esterne.
 
 > **Novità — Disponibile anche su Android!**  
 > OmniConvert è ora disponibile anche per smartphone Android (`v1.0.0-android`)! Puoi scaricare il pacchetto `.apk` direttamente dalla sezione [Releases](https://github.com/PacostaStichh/OmniConvert/releases/tag/v1.0.0-android).
