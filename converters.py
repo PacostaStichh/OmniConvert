@@ -1,366 +1,611 @@
 import csv
-import html
+import json
+import os
 import re
+import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Callable, List, Optional
+from xml.sax.saxutils import escape as xml_escape
 
 import docx
-import fitz           
 import markdown
 import openpyxl
-import py7zr
-from PIL import Image
+from PIL import Image, ImageSequence
+from pypdf import PdfReader
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from utils import detect_category, get_ffmpeg_path, resolve_output_path
+from utils import (
+    build_unique_output_path,
+    detect_category,
+    get_extension,
+    setup_ffmpeg_binary,
+)
+
+try:
+    import py7zr  # Opzionale: disponibile se compilato per l'architettura target
+except ImportError:
+    py7zr = None
+
+ProgressCallback = Callable[[float, str], None]
 
 
 class ConversionError(Exception):
-    pass
+    """Eccezione dedicata agli errori di conversione file."""
+
 
 class ConversionEngine:
+    """Motore unificato di conversione file ottimizzato per Android ARM64."""
 
-    def convert_file(self, src: Path, output_dir: Path, target_format: str) -> Path:
+    def __init__(self, assets_dir: Optional[str] = None) -> None:
+        self.ffmpeg_path, self.ffmpeg_status = setup_ffmpeg_binary(assets_dir)
+        self._cancel_requested = False
+        self._active_process: Optional[subprocess.Popen] = None
+
+    def request_cancel(self) -> None:
+        """Richiede l'interruzione cooperativa della conversione corrente."""
+        self._cancel_requested = True
+        if self._active_process and self._active_process.poll() is None:
+            try:
+                self._active_process.terminate()
+            except Exception:
+                pass
+
+    def reset_cancel(self) -> None:
+        self._cancel_requested = False
+        self._active_process = None
+
+    def convert_file(
+        self,
+        input_path: str,
+        target_format: str,
+        output_dir: str,
+        on_progress: Optional[ProgressCallback] = None,
+    ) -> str:
+        """Smista la conversione al motore appropriato e restituisce il percorso del file creato."""
+        if self._cancel_requested:
+            raise ConversionError("Operazione annullata dall'utente.")
+
+        src = Path(input_path)
         if not src.is_file():
-            raise ConversionError(f"File sorgente non trovato: {src.name}")
+            raise ConversionError(f"File sorgente non trovato: {input_path}")
 
-        category = detect_category(src)
-        if not category:
-            raise ConversionError(f"Formato non supportato: {src.suffix}")
+        category = detect_category(input_path)
+        target_fmt = target_format.strip().upper()
+        output_path = build_unique_output_path(input_path, target_fmt, output_dir)
 
-        output_dir.mkdir(parents=True, exist_ok=True)
-        normalized_target = target_format.split(" ")[0].strip().upper()
+        if on_progress:
+            on_progress(0.05, f"Avvio conversione [{category}] -> {target_fmt}...")
 
-        if category in ("Video", "Audio"):
-            return self._convert_media(src, output_dir, normalized_target)
         if category == "Immagine":
-            return self._convert_image(src, output_dir, normalized_target)
-        if category == "Documento":
-            return self._convert_document(src, output_dir, normalized_target)
-        if category == "Archivio":
-            return self._convert_archive(src, output_dir, normalized_target)
+            self._convert_image(src, output_path, target_fmt, on_progress)
+        elif category == "Documento":
+            self._convert_document(src, output_path, target_fmt, on_progress)
+        elif category == "Archivio":
+            self._convert_archive(src, output_path, target_fmt, on_progress)
+        elif category in ("Video", "Audio"):
+            self._convert_media(src, output_path, target_fmt, category, on_progress)
+        else:
+            raise ConversionError(f"Formato file non supportato: {src.suffix}")
 
-        raise ConversionError(f"Categoria non gestita: {category}")
+        if on_progress:
+            on_progress(1.0, f"Completato: {output_path.name}")
 
-                                                                               
-                                        
-                                                                               
-    def _convert_media(self, src: Path, output_dir: Path, target_fmt: str) -> Path:
-        try:
-            ffmpeg_bin = get_ffmpeg_path()
-        except FileNotFoundError as exc:
-            raise ConversionError(str(exc)) from exc
+        return str(output_path)
 
-        dst = resolve_output_path(src, output_dir, target_fmt.lower())
-        cmd = [ffmpeg_bin, "-y", "-i", str(src)]
-
-        codec_map: dict[str, list[str]] = {
-            "MP4": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
-            "MKV": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
-            "MOV": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
-            "WEBM": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-c:a", "libopus", "-b:a", "128k"],
-            "AVI": ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "libmp3lame", "-b:a", "192k"],
-            "GIF": ["-vf", "fps=15,scale=640:-1:flags=lanczos", "-loop", "0"],
-            "MP3": ["-vn", "-c:a", "libmp3lame", "-b:a", "192k"],
-            "WAV": ["-vn", "-c:a", "pcm_s16le"],
-            "FLAC": ["-vn", "-c:a", "flac"],
-            "AAC": ["-vn", "-c:a", "aac", "-b:a", "192k"],
-            "OGG": ["-vn", "-c:a", "libvorbis", "-q:a", "5"],
-            "M4A": ["-vn", "-c:a", "aac", "-b:a", "192k"],
-            "OPUS": ["-vn", "-c:a", "libopus", "-b:a", "128k"],
-        }
-
-        cmd.extend(codec_map.get(target_fmt, []))
-        cmd.append(str(dst))
-
-        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        process = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
-        )
-
-        if process.returncode != 0 or not dst.is_file():
-            err_lines = [line.strip() for line in process.stderr.splitlines() if line.strip()]
-            detail = err_lines[-1] if err_lines else "Errore sconosciuto durante l'esecuzione di FFmpeg."
-            raise ConversionError(f"FFmpeg ({src.name}): {detail}")
-
-        return dst
-
-                                                                               
-                          
-                                                                               
-    def _convert_image(self, src: Path, output_dir: Path, target_fmt: str) -> Path:
-        dst = resolve_output_path(src, output_dir, target_fmt.lower())
-        pil_format = "JPEG" if target_fmt == "JPG" else target_fmt
-
+    # -------------------------------------------------------------------------
+    # 1. MOTORE IMMAGINI (Pillow)
+    # -------------------------------------------------------------------------
+    def _convert_image(
+        self,
+        src: Path,
+        dst: Path,
+        target_fmt: str,
+        on_progress: Optional[ProgressCallback],
+    ) -> None:
         try:
             with Image.open(src) as img:
-                                                                                 
-                if pil_format in ("JPEG", "BMP", "PDF"):
-                    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                if on_progress:
+                    on_progress(0.35, "Elaborazione raster e profili colore...")
+
+                # Gestione GIF animata -> GIF animata
+                if target_fmt == "GIF" and getattr(img, "is_animated", False):
+                    frames = [frame.copy().convert("RGBA") for frame in ImageSequence.Iterator(img)]
+                    duration = img.info.get("duration", 80)
+                    frames[0].save(
+                        dst,
+                        format="GIF",
+                        save_all=True,
+                        append_images=frames[1:],
+                        duration=duration,
+                        loop=0,
+                    )
+                    return
+
+                # Formati che non supportano canale Alpha (trasparenza)
+                if target_fmt in ("JPG", "JPEG", "PDF", "BMP"):
+                    if img.mode in ("RGBA", "LA", "P"):
                         rgba = img.convert("RGBA")
-                        background = Image.new("RGB", rgba.size, (255, 255, 255))
-                        background.paste(rgba, mask=rgba.split()[3])
-                        img_to_save = background
+                        white_bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                        working_img = Image.alpha_composite(white_bg, rgba).convert("RGB")
                     else:
-                        img_to_save = img.convert("RGB")
-                elif pil_format == "ICO":
-                    img_to_save = img.convert("RGBA")
-                    icon_sizes = [(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)]
-                    img_to_save.save(dst, format="ICO", sizes=icon_sizes)
-                    return dst
+                        working_img = img.convert("RGB")
                 else:
-                    img_to_save = img
+                    working_img = img.convert("RGBA") if img.mode == "P" else img.copy()
 
-                save_kwargs: dict = {}
-                if pil_format == "JPEG":
-                    save_kwargs = {"quality": 92, "optimize": True}
-                elif pil_format == "WEBP":
-                    save_kwargs = {"quality": 90}
+                if on_progress:
+                    on_progress(0.75, f"Salvataggio immagine in {target_fmt}...")
 
-                img_to_save.save(dst, format=pil_format, **save_kwargs)
+                if target_fmt in ("JPG", "JPEG"):
+                    working_img.save(dst, format="JPEG", quality=92, optimize=True)
+                elif target_fmt == "WEBP":
+                    working_img.save(dst, format="WEBP", quality=90, method=4)
+                elif target_fmt == "ICO":
+                    ico_sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+                    working_img.save(dst, format="ICO", sizes=ico_sizes)
+                elif target_fmt == "PDF":
+                    working_img.save(dst, format="PDF", resolution=150.0)
+                else:
+                    working_img.save(dst, format=target_fmt)
         except Exception as exc:
-            raise ConversionError(f"Errore immagine ({src.name}): {exc}") from exc
+            raise ConversionError(f"Errore conversione immagine: {exc}") from exc
 
-        return dst
-
-                                                                               
-                                                                       
-                                                                               
-    def _convert_document(self, src: Path, output_dir: Path, target_fmt: str) -> Path:
-        dst = resolve_output_path(src, output_dir, target_fmt.lower())
-        src_ext = src.suffix.lower()
-
+    # -------------------------------------------------------------------------
+    # 2. MOTORE DOCUMENTI & TABELLE (Pure Python: docx, openpyxl, pypdf, reportlab)
+    # -------------------------------------------------------------------------
+    def _convert_document(
+        self,
+        src: Path,
+        dst: Path,
+        target_fmt: str,
+        on_progress: Optional[ProgressCallback],
+    ) -> None:
+        src_ext = get_extension(str(src))
         try:
-                                                                                  
-            plain_text, rows = self._extract_document_data(src, src_ext)
+            if on_progress:
+                on_progress(0.25, "Estrazione struttura documento...")
 
-            if target_fmt == "TXT":
-                dst.write_text(plain_text, encoding="utf-8")
+            # Caso tabellare: XLSX <-> CSV / JSON / TXT / PDF
+            if src_ext in ("xlsx", "csv"):
+                rows = self._read_tabular_rows(src, src_ext)
+                if on_progress:
+                    on_progress(0.65, f"Esportazione tabella in {target_fmt}...")
 
-            elif target_fmt == "MD":
-                if rows:
-                    md_output = self._rows_to_markdown(rows)
+                if target_fmt == "CSV":
+                    with open(dst, "w", newline="", encoding="utf-8") as f:
+                        writer = csv.writer(f)
+                        writer.writerows(rows)
+                    return
+
+                if target_fmt == "XLSX":
+                    wb = openpyxl.Workbook()
+                    ws = wb.active
+                    ws.title = "Foglio1"
+                    for r in rows:
+                        ws.append(r)
+                    wb.save(dst)
+                    return
+
+                if target_fmt == "JSON":
+                    headers = rows[0] if rows else []
+                    data_rows = rows[1:] if len(rows) > 1 else []
+                    records = [
+                        {
+                            str(headers[i] if i < len(headers) and headers[i] else f"col_{i+1}"): (
+                                row[i] if i < len(row) else ""
+                            )
+                            for i in range(max(len(headers), len(row)))
+                        }
+                        for row in data_rows
+                    ]
+                    dst.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+                    return
+
+                if target_fmt == "PDF":
+                    self._render_table_to_pdf(rows, dst, title=src.stem)
+                    return
+
+                # Fallback testuale (TXT / MD / HTML / DOCX)
+                plain_text = "\n".join("\t".join(str(c) for c in r) for r in rows)
+                self._write_text_document(plain_text, dst, target_fmt, title=src.stem)
+                return
+
+            # Caso testuale / strutturato: PDF, DOCX, TXT, MD, HTML, JSON
+            text_content = self._extract_document_text(src, src_ext)
+            if on_progress:
+                on_progress(0.65, f"Generazione documento {target_fmt}...")
+
+            if target_fmt in ("XLSX", "CSV"):
+                lines = [[line] for line in text_content.splitlines() if line.strip()]
+                if target_fmt == "CSV":
+                    with open(dst, "w", newline="", encoding="utf-8") as f:
+                        csv.writer(f).writerows(lines)
                 else:
-                    md_output = plain_text
-                dst.write_text(md_output, encoding="utf-8")
+                    wb = openpyxl.Workbook()
+                    ws = wb.active
+                    for row in lines:
+                        ws.append(row)
+                    wb.save(dst)
+                return
 
-            elif target_fmt == "HTML":
-                html_doc = self._build_html_document(src.stem, plain_text, rows, src_ext)
-                dst.write_text(html_doc, encoding="utf-8")
-
-            elif target_fmt == "DOCX":
-                doc = docx.Document()
-                if rows:
-                    table = doc.add_table(rows=len(rows), cols=max(len(r) for r in rows))
-                    table.style = "Table Grid"
-                    for r_idx, row in enumerate(rows):
-                        for c_idx, val in enumerate(row):
-                            table.cell(r_idx, c_idx).text = str(val)
-                else:
-                    for paragraph in plain_text.splitlines():
-                        doc.add_paragraph(paragraph)
-                doc.save(str(dst))
-
-            elif target_fmt == "PDF":
-                html_doc = self._build_html_document(src.stem, plain_text, rows, src_ext)
-                self._render_html_to_pdf(html_doc, dst)
-
-            elif target_fmt == "CSV":
-                table_rows = rows if rows else [[line] for line in plain_text.splitlines() if line.strip()]
-                with dst.open("w", newline="", encoding="utf-8-sig") as f:
-                    writer = csv.writer(f)
-                    writer.writerows(table_rows)
-
-            elif target_fmt == "XLSX":
-                wb = openpyxl.Workbook()
-                ws = wb.active
-                ws.title = "Dati Convertiti"
-                table_rows = rows if rows else [[line] for line in plain_text.splitlines() if line.strip()]
-                for row in table_rows:
-                    ws.append([str(cell) for cell in row])
-                wb.save(str(dst))
-
-            else:
-                raise ConversionError(f"Formato documento di destinazione non supportato: {target_fmt}")
+            self._write_text_document(text_content, dst, target_fmt, title=src.stem)
 
         except ConversionError:
             raise
         except Exception as exc:
-            raise ConversionError(f"Errore documento ({src.name}): {exc}") from exc
+            raise ConversionError(f"Errore conversione documento: {exc}") from exc
 
-        return dst
+    def _read_tabular_rows(self, src: Path, src_ext: str) -> List[List[str]]:
+        if src_ext == "csv":
+            with open(src, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+                return [[str(cell) for cell in row] for row in csv.reader(f)]
+        wb = openpyxl.load_workbook(src, data_only=True)
+        ws = wb.active
+        rows: List[List[str]] = []
+        for row in ws.iter_rows(values_only=True):
+            rows.append(["" if cell is None else str(cell) for cell in row])
+        return rows
 
-    def _extract_document_data(self, src: Path, src_ext: str) -> tuple[str, list[list[str]]]:
-        if src_ext == ".pdf":
-            pages_text: list[str] = []
-            with fitz.open(str(src)) as pdf_doc:
-                for page in pdf_doc:
-                    pages_text.append(page.get_text("text"))
-            return "\n\n".join(pages_text).strip(), []
+    def _extract_document_text(self, src: Path, src_ext: str) -> str:
+        if src_ext == "pdf":
+            reader = PdfReader(str(src))
+            pages_text = []
+            for idx, page in enumerate(reader.pages, start=1):
+                extracted = page.extract_text() or ""
+                pages_text.append(extracted.strip())
+            return "\n\n".join(p for p in pages_text if p)
 
-        if src_ext == ".docx":
+        if src_ext == "docx":
             doc = docx.Document(str(src))
-            lines = [p.text for p in doc.paragraphs if p.text.strip()]
-            extracted_rows: list[list[str]] = []
+            parts = [p.text for p in doc.paragraphs if p.text.strip()]
             for table in doc.tables:
                 for row in table.rows:
-                    extracted_rows.append([cell.text.strip() for cell in row.cells])
-            if not lines and extracted_rows:
-                lines = [" | ".join(r) for r in extracted_rows]
-            return "\n".join(lines), extracted_rows
+                    parts.append(" | ".join(cell.text.strip() for cell in row.cells))
+            return "\n\n".join(parts)
 
-        if src_ext in (".txt", ".md"):
-            content = src.read_text(encoding="utf-8", errors="replace")
-            return content, []
+        if src_ext in ("html", "htm"):
+            raw = src.read_text(encoding="utf-8", errors="replace")
+            cleaned = re.sub(r"<style[^>]*>.*?</style>", "", raw, flags=re.DOTALL | re.IGNORECASE)
+            cleaned = re.sub(r"<script[^>]*>.*?</script>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+            cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"</p>|</div>|</h[1-6]>|</li>", "\n", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"<[^>]+>", "", cleaned)
+            return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
-        if src_ext in (".html", ".htm"):
-            raw_html = src.read_text(encoding="utf-8", errors="replace")
-            no_script = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", raw_html, flags=re.DOTALL | re.IGNORECASE)
-            stripped = re.sub(r"<[^>]+>", "\n", no_script)
-            cleaned = "\n".join(line.strip() for line in html.unescape(stripped).splitlines() if line.strip())
-            return cleaned, []
+        return src.read_text(encoding="utf-8", errors="replace")
 
-        if src_ext == ".csv":
-            with src.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
-                rows = list(csv.reader(f))
-            text = "\n".join(", ".join(r) for r in rows)
-            return text, rows
+    def _write_text_document(self, text: str, dst: Path, target_fmt: str, title: str) -> None:
+        if target_fmt in ("TXT", "MD"):
+            dst.write_text(text, encoding="utf-8")
+            return
 
-        if src_ext == ".xlsx":
-            wb = openpyxl.load_workbook(str(src), data_only=True)
-            ws = wb.active
-            rows = [
-                ["" if cell is None else str(cell) for cell in row]
-                for row in ws.iter_rows(values_only=True)
-            ]
-            text = "\n".join(", ".join(r) for r in rows)
-            return text, rows
+        if target_fmt == "HTML":
+            html_body = markdown.markdown(text, extensions=["tables", "fenced_code"])
+            full_html = (
+                "<!DOCTYPE html>\n<html lang='it'>\n<head>\n"
+                "<meta charset='utf-8'>\n"
+                "<meta name='viewport' content='width=device-width, initial-scale=1'>\n"
+                f"<title>{xml_escape(title)}</title>\n"
+                "<style>body{font-family:sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem;line-height:1.6;}</style>\n"
+                f"</head>\n<body>\n{html_body}\n</body>\n</html>"
+            )
+            dst.write_text(full_html, encoding="utf-8")
+            return
 
-        raise ConversionError(f"Estensione sorgente non supportata: {src_ext}")
+        if target_fmt == "DOCX":
+            doc = docx.Document()
+            doc.add_heading(title, level=1)
+            for block in text.split("\n\n"):
+                if block.strip():
+                    doc.add_paragraph(block.strip())
+            doc.save(str(dst))
+            return
 
-    @staticmethod
-    def _rows_to_markdown(rows: list[list[str]]) -> str:
+        if target_fmt == "PDF":
+            self._render_text_to_pdf(text, dst, title=title)
+            return
+
+        if target_fmt == "JSON":
+            payload = {
+                "title": title,
+                "paragraphs": [p.strip() for p in text.split("\n\n") if p.strip()],
+            }
+            dst.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            return
+
+        raise ConversionError(f"Formato documento di destinazione non gestito: {target_fmt}")
+
+    def _render_text_to_pdf(self, text: str, dst: Path, title: str) -> None:
+        pdf = SimpleDocTemplate(
+            str(dst),
+            pagesize=A4,
+            leftMargin=18 * mm,
+            rightMargin=18 * mm,
+            topMargin=18 * mm,
+            bottomMargin=18 * mm,
+            title=title,
+        )
+        styles = getSampleStyleSheet()
+        body_style = ParagraphStyle(
+            "OmniBody",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=10.5,
+            leading=15,
+            spaceAfter=8,
+        )
+        story = [Paragraph(xml_escape(title), styles["Title"]), Spacer(1, 6 * mm)]
+        paragraphs = text.split("\n\n") if "\n\n" in text else text.splitlines()
+        for para in paragraphs:
+            clean = para.strip()
+            if clean:
+                safe_html = xml_escape(clean).replace("\n", "<br/>")
+                story.append(Paragraph(safe_html, body_style))
+        if len(story) == 2:
+            story.append(Paragraph("(Documento vuoto)", body_style))
+        pdf.build(story)
+
+    def _render_table_to_pdf(self, rows: List[List[str]], dst: Path, title: str) -> None:
+        pdf = SimpleDocTemplate(
+            str(dst),
+            pagesize=A4,
+            leftMargin=12 * mm,
+            rightMargin=12 * mm,
+            topMargin=15 * mm,
+            bottomMargin=15 * mm,
+            title=title,
+        )
+        styles = getSampleStyleSheet()
+        story = [Paragraph(xml_escape(title), styles["Title"]), Spacer(1, 5 * mm)]
+
         if not rows:
-            return ""
-        col_count = max(len(r) for r in rows)
-        padded = [r + [""] * (col_count - len(r)) for r in rows]
-        header = "| " + " | ".join(cell.replace("\n", " ") for cell in padded[0]) + " |"
-        separator = "| " + " | ".join("---" for _ in range(col_count)) + " |"
-        body = ["| " + " | ".join(cell.replace("\n", " ") for cell in r) + " |" for r in padded[1:]]
-        return "\n".join([header, separator, *body])
+            story.append(Paragraph("(Tabella vuota)", styles["Normal"]))
+            pdf.build(story)
+            return
 
-    @staticmethod
-    def _build_html_document(title: str, plain_text: str, rows: list[list[str]], src_ext: str) -> str:
-        if src_ext == ".md":
-            body_html = markdown.markdown(plain_text, extensions=["tables", "fenced_code"])
-        elif rows:
-            tr_list = []
-            for idx, row in enumerate(rows):
-                tag = "th" if idx == 0 else "td"
-                cells = "".join(f"<{tag}>{html.escape(str(c))}</{tag}>" for c in row)
-                tr_list.append(f"<tr>{cells}</tr>")
-            body_html = f"<table>{''.join(tr_list)}</table>"
-        else:
-            paragraphs = "".join(f"<p>{html.escape(line)}</p>" for line in plain_text.splitlines() if line.strip())
-            body_html = paragraphs or "<p></p>"
+        # Limita larghezza colonne per evitare overflow su pagina mobile/A4
+        max_cols = max(len(r) for r in rows)
+        normalized = [
+            [r[c][:60] if c < len(r) else "" for c in range(max_cols)]
+            for r in rows[:500]
+        ]
+        table = Table(normalized, repeatRows=1)
+        table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ]
+            )
+        )
+        story.append(table)
+        pdf.build(story)
 
-        return f"""<!DOCTYPE html>
-<html lang="it">
-<head>
-<meta charset="utf-8">
-<title>{html.escape(title)}</title>
-<style>
-  body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 11pt; line-height: 1.5; color: #1a1a1a; }}
-  p {{ margin: 0 0 8pt 0; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 10pt 0; }}
-  th, td {{ border: 1px solid #cccccc; padding: 6pt 8pt; text-align: left; }}
-  th {{ background-color: #f0f2f5; font-weight: bold; }}
-  pre, code {{ font-family: Consolas, monospace; background: #f4f4f4; padding: 2pt 4pt; }}
-</style>
-</head>
-<body>
-{body_html}
-</body>
-</html>"""
+    # -------------------------------------------------------------------------
+    # 3. MOTORE ARCHIVI (zipfile, tarfile, py7zr opzionale)
+    # -------------------------------------------------------------------------
+    def _convert_archive(
+        self,
+        src: Path,
+        dst: Path,
+        target_fmt: str,
+        on_progress: Optional[ProgressCallback],
+    ) -> None:
+        src_ext = get_extension(str(src))
+        with tempfile.TemporaryDirectory(prefix="omniconvert_arc_") as tmp_dir:
+            extract_dir = Path(tmp_dir)
+            if on_progress:
+                on_progress(0.25, "Estrazione archivio sorgente in area temporanea...")
 
-    @staticmethod
-    def _render_html_to_pdf(html_content: str, dst: Path) -> None:
-        story = fitz.Story(html=html_content)
-        writer = fitz.DocumentWriter(str(dst))
-        mediabox = fitz.paper_rect("a4")
-        where = mediabox + (36, 36, -36, -36)
-        more = True
-        while more:
-            device = writer.begin_page(mediabox)
-            more, _ = story.place(where)
-            story.draw(device, None)
-            writer.end_page()
-        writer.close()
+            self._extract_archive_safely(src, src_ext, extract_dir)
 
-                                                                               
-                                       
-                                                                               
-    def _convert_archive(self, src: Path, output_dir: Path, target_fmt: str) -> Path:
-        ext_map = {"ZIP": "zip", "TAR": "tar", "TAR.GZ": "tar.gz", "7Z": "7z"}
-        out_ext = ext_map.get(target_fmt, target_fmt.lower())
-        dst = resolve_output_path(src, output_dir, out_ext)
-        name_lower = src.name.lower()
+            if on_progress:
+                on_progress(0.65, f"Ricompressione archivio in {target_fmt}...")
+
+            if target_fmt == "ZIP":
+                with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                    for item in extract_dir.rglob("*"):
+                        if item.is_file():
+                            zf.write(item, item.relative_to(extract_dir))
+                return
+
+            tar_modes = {
+                "TAR": "w",
+                "TAR.GZ": "w:gz",
+                "TAR.BZ2": "w:bz2",
+                "TAR.XZ": "w:xz",
+            }
+            if target_fmt in tar_modes:
+                with tarfile.open(dst, tar_modes[target_fmt]) as tf:
+                    for item in extract_dir.iterdir():
+                        tf.add(item, arcname=item.name)
+                return
+
+            raise ConversionError(f"Formato archivio di output non supportato: {target_fmt}")
+
+    def _extract_archive_safely(self, src: Path, src_ext: str, extract_dir: Path) -> None:
+        base_resolved = extract_dir.resolve()
+
+        def _is_safe_member(member_name: str) -> bool:
+            target = (extract_dir / member_name).resolve()
+            return str(target).startswith(str(base_resolved))
+
+        if src_ext == "zip":
+            with zipfile.ZipFile(src, "r") as zf:
+                for member in zf.namelist():
+                    if not _is_safe_member(member):
+                        raise ConversionError(f"Percorso non sicuro rilevato nello ZIP: {member}")
+                zf.extractall(extract_dir)
+            return
+
+        if src_ext in ("tar", "gz", "tgz", "bz2", "xz", "tar.gz", "tar.bz2", "tar.xz"):
+            with tarfile.open(src, "r:*") as tf:
+                for member in tf.getmembers():
+                    if not _is_safe_member(member.name):
+                        raise ConversionError(f"Percorso non sicuro rilevato nel TAR: {member.name}")
+                tf.extractall(extract_dir)
+            return
+
+        if src_ext == "7z":
+            if py7zr is None:
+                raise ConversionError(
+                    "I file .7z richiedono librerie native non incluse nella build ARM64. "
+                    "Usa archivi .zip, .tar, .tar.gz, .tar.bz2 o .tar.xz."
+                )
+            with py7zr.SevenZipFile(src, mode="r") as archive:
+                archive.extractall(path=extract_dir)
+            return
+
+        raise ConversionError(f"Formato archivio sorgente non supportato: {src_ext}")
+
+    # -------------------------------------------------------------------------
+    # 4. MOTORE AUDIO / VIDEO (FFmpeg statico ARM64 senza flag Windows)
+    # -------------------------------------------------------------------------
+    def _convert_media(
+        self,
+        src: Path,
+        dst: Path,
+        target_fmt: str,
+        category: str,
+        on_progress: Optional[ProgressCallback],
+    ) -> None:
+        if not self.ffmpeg_path or not os.path.isfile(self.ffmpeg_path):
+            raise ConversionError(
+                "FFmpeg ARM64 non disponibile. Verifica che il binario sia presente in "
+                "assets/bin/ffmpeg o jniLibs/arm64-v8a/libffmpeg.so."
+            )
+
+        cmd = self._build_ffmpeg_command(src, dst, target_fmt, category)
+        duration_sec = self._probe_media_duration(src)
+        time_pattern = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
 
         try:
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                extract_dir = Path(tmp_dir)
+            # Nessun flag Windows (CREATE_NO_WINDOW rimosso per compatibilità POSIX/Android)
+            self._active_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
 
-                            
-                if name_lower.endswith(".zip"):
-                    with zipfile.ZipFile(src, "r") as zf:
-                        zf.extractall(extract_dir)
-                elif name_lower.endswith((".tar", ".tar.gz", ".tgz", ".gz")):
-                    with tarfile.open(src, "r:*") as tf:
-                        tf.extractall(extract_dir, filter="data")
-                elif name_lower.endswith(".7z"):
-                    with py7zr.SevenZipFile(src, mode="r") as sz:
-                        sz.extractall(path=extract_dir)
-                else:
-                    raise ConversionError(f"Formato archivio sorgente non supportato: {src.name}")
+            stderr_tail: List[str] = []
+            assert self._active_process.stderr is not None
 
-                                                  
-                if target_fmt == "ZIP":
-                    with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                        for item in extract_dir.rglob("*"):
-                            if item.is_file():
-                                zf.write(item, item.relative_to(extract_dir))
+            for line in self._active_process.stderr:
+                if self._cancel_requested:
+                    self._active_process.terminate()
+                    raise ConversionError("Conversione multimediale annullata.")
 
-                elif target_fmt == "TAR":
-                    with tarfile.open(dst, "w") as tf:
-                        for item in extract_dir.iterdir():
-                            tf.add(item, arcname=item.name)
+                stripped = line.strip()
+                if stripped:
+                    stderr_tail.append(stripped)
+                    if len(stderr_tail) > 15:
+                        stderr_tail.pop(0)
 
-                elif target_fmt == "TAR.GZ":
-                    with tarfile.open(dst, "w:gz") as tf:
-                        for item in extract_dir.iterdir():
-                            tf.add(item, arcname=item.name)
+                if on_progress and duration_sec and duration_sec > 0:
+                    match = time_pattern.search(stripped)
+                    if match:
+                        hours = float(match.group(1))
+                        minutes = float(match.group(2))
+                        seconds = float(match.group(3))
+                        elapsed = hours * 3600.0 + minutes * 60.0 + seconds
+                        ratio = min(0.95, max(0.10, elapsed / duration_sec))
+                        on_progress(ratio, f"Codifica FFmpeg in corso ({int(ratio * 100)}%)...")
 
-                elif target_fmt == "7Z":
-                    with py7zr.SevenZipFile(dst, mode="w") as sz:
-                        for item in extract_dir.rglob("*"):
-                            if item.is_file():
-                                sz.write(item, arcname=str(item.relative_to(extract_dir)))
-                else:
-                    raise ConversionError(f"Formato archivio di destinazione non supportato: {target_fmt}")
+            return_code = self._active_process.wait()
+            if return_code != 0:
+                detail = "\n".join(stderr_tail[-4:]) if stderr_tail else "Errore sconosciuto FFmpeg"
+                raise ConversionError(f"FFmpeg ha restituito codice {return_code}:\n{detail}")
 
         except ConversionError:
             raise
+        except PermissionError as exc:
+            raise ConversionError(
+                "Permesso di esecuzione negato su FFmpeg (Android 10+ W^X). "
+                "Assicurati di pacchettizzare il binario come jniLibs/arm64-v8a/libffmpeg.so."
+            ) from exc
         except Exception as exc:
-            raise ConversionError(f"Errore archivio ({src.name}): {exc}") from exc
+            raise ConversionError(f"Errore esecuzione FFmpeg: {exc}") from exc
+        finally:
+            self._active_process = None
 
-        return dst
+    def _probe_media_duration(self, src: Path) -> Optional[float]:
+        """Stima la durata totale in secondi tramite ffmpeg -i per la barra di avanzamento."""
+        if not self.ffmpeg_path:
+            return None
+        try:
+            proc = subprocess.run(
+                [self.ffmpeg_path, "-hide_banner", "-i", str(src)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
+            if match:
+                return (
+                    float(match.group(1)) * 3600.0
+                    + float(match.group(2)) * 60.0
+                    + float(match.group(3))
+                )
+        except Exception:
+            pass
+        return None
+
+    def _build_ffmpeg_command(
+        self, src: Path, dst: Path, target_fmt: str, category: str
+    ) -> List[str]:
+        base = [self.ffmpeg_path, "-y", "-hide_banner", "-i", str(src)]
+
+        # Conversione Video -> GIF animata ad alta qualità
+        if target_fmt == "GIF":
+            return base + [
+                "-vf",
+                "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+                "-loop",
+                "0",
+                str(dst),
+            ]
+
+        # Formati solo Audio (o estrazione traccia audio da Video)
+        audio_codecs = {
+            "MP3": ["-vn", "-c:a", "libmp3lame", "-q:a", "2"],
+            "WAV": ["-vn", "-c:a", "pcm_s16le"],
+            "AAC": ["-vn", "-c:a", "aac", "-b:a", "192k"],
+            "M4A": ["-vn", "-c:a", "aac", "-b:a", "192k"],
+            "FLAC": ["-vn", "-c:a", "flac"],
+            "OGG": ["-vn", "-c:a", "libvorbis", "-q:a", "5"],
+            "OPUS": ["-vn", "-c:a", "libopus", "-b:a", "128k"],
+        }
+        if target_fmt in audio_codecs:
+            return base + audio_codecs[target_fmt] + [str(dst)]
+
+        # Formati Video standard ottimizzati per ARM64 (preset fast per efficienza energetica mobile)
+        video_codecs = {
+            "MP4": ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"],
+            "MKV": ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-b:a", "160k"],
+            "MOV": ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"],
+            "WEBM": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"],
+            "AVI": ["-c:v", "mpeg4", "-q:v", "5", "-c:a", "libmp3lame", "-q:a", "3"],
+        }
+        if target_fmt in video_codecs:
+            return base + video_codecs[target_fmt] + [str(dst)]
+
+        if category == "Video":
+            return base + ["-c:v", "libx264", "-preset", "fast", "-crf", "23", str(dst)]
+        return base + [str(dst)]
