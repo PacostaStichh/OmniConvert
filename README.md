@@ -1,4 +1,12 @@
-# OmniConvert
+# OmniConvert (Archiviato)
+
+> [!WARNING]
+> **Questo progetto è stato archiviato e non è più mantenuto.**
+> **OmniConvert** è stato sostituito da **[WebConvert](https://github.com/PacostaStichh/WebConvert)** — la nuova versione web 100% client-side, veloce e privata, direttamente nel browser senza alcuna installazione.
+>
+> 👉 **Vai al nuovo repository:** [https://github.com/PacostaStichh/WebConvert](https://github.com/PacostaStichh/WebConvert)
+
+---
 
 Convertitore universale cross-platform per Windows 11 e Android. Permette di convertire localmente video, audio, immagini, documenti e archivi tramite interfaccia grafica moderna (CustomTkinter / Flet) e FFmpeg integrato, senza necessità di connessione o dipendenze esterne.
 
@@ -51,5 +59,6 @@ Non vuoi configurare l'ambiente di sviluppo? Scarica direttamente la versione co
 
 1. **Clona il repository:**
    ```powershell
-   git clone [https://github.com/PacostaStich/OmniConvert.git](https://github.com/PacostaStich/OmniConvert.git)
+   git clone https://github.com/PacostaStichh/OmniConvert.git
    cd OmniConvert
+   ```
